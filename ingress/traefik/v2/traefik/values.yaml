@@ -4,19 +4,30 @@ image:
 
 logs:
   general:
-    level: DEBUG
+    level: INFO
   access:
     enabled: true
     format: json
     fields:
       headers:
-        defaultmode: keep
+        defaultmode: drop
 
 deployment:
   enabled: true
   kind: Deployment
-  replicas: 2
-  terminationGracePeriodSeconds: 0
+  # HPA (see extraObjects) owns the live replica count; this is the floor
+  # helm applies on install. Kept in sync with HPA minReplicas.
+  replicas: 3
+  # Let in-flight requests finish on shutdown (see lifeCycle args below).
+  terminationGracePeriodSeconds: 30
+
+# Graceful shutdown: on SIGTERM keep accepting requests for 10s while the
+# pod is removed from Service endpoints, then drain for up to 10s.
+additionalArguments:
+  - "--entryPoints.web.transport.lifeCycle.requestAcceptGraceTimeout=10s"
+  - "--entryPoints.web.transport.lifeCycle.graceTimeOut=10s"
+  - "--entryPoints.websecure.transport.lifeCycle.requestAcceptGraceTimeout=10s"
+  - "--entryPoints.websecure.transport.lifeCycle.graceTimeOut=10s"
 
 podDisruptionBudget:
   enabled: true
@@ -24,11 +35,11 @@ podDisruptionBudget:
   
 resources:
   requests:
-    cpu: 50m
-    memory: 64Mi
+    cpu: 100m
+    memory: 128Mi
   limits:
-    cpu: 200m
-    memory: 256Mi
+    # No CPU limit: throttling the ingress slows every site under load.
+    memory: 512Mi
 
 affinity:
   podAntiAffinity:
@@ -39,6 +50,19 @@ affinity:
             matchLabels:
               app.kubernetes.io/name: traefik
           topologyKey: kubernetes.io/hostname
+
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: DoNotSchedule
+    nodeTaintsPolicy: Honor
+    # Count only pods of the same ReplicaSet, so old pods still running
+    # during a rollout don't force all new pods onto the other node.
+    matchLabelKeys:
+      - pod-template-hash
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: traefik
 
 # Konfigurasi Service LoadBalancer
 service:
@@ -53,11 +77,11 @@ tolerations:
   - key: "node.kubernetes.io/unreachable"
     operator: "Exists"
     effect: "NoExecute"
-    tolerationSeconds: 0
+    tolerationSeconds: 120
   - key: "node.kubernetes.io/not-ready"
     operator: "Exists"
     effect: "NoExecute"
-    tolerationSeconds: 0
+    tolerationSeconds: 120
 
 # Create an IngressRoute for the dashboard
 ingressRoute:
@@ -88,6 +112,40 @@ extraObjects:
     spec:
       basicAuth:
         secret: traefik-dashboard-auth-secret
+
+  # HPA defined here instead of chart autoscaling.enabled: chart 27 then drops
+  # spec.replicas from the Deployment, which resets it to 1 on upgrade.
+  - apiVersion: autoscaling/v2
+    kind: HorizontalPodAutoscaler
+    metadata:
+      name: traefik
+    spec:
+      scaleTargetRef:
+        apiVersion: apps/v1
+        kind: Deployment
+        name: traefik
+      minReplicas: 3
+      maxReplicas: 6
+      metrics:
+        - type: Resource
+          resource:
+            name: cpu
+            target:
+              type: Utilization
+              averageUtilization: 70
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Percent
+              value: 100
+              periodSeconds: 30
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 60
 
   - apiVersion: traefik.io/v1alpha1
     kind: Middleware
