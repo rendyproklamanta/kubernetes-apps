@@ -7,17 +7,17 @@ kubectl apply --validate=false -f https://github.com/cert-manager/cert-manager/r
 helm template cert-manager jetstack/cert-manager --namespace cert-manager --version v1.13.0 | kubectl apply -f -
 ```
 
+- Create namespace
+```
+kubectl --kubeconfig=kubeconfig.yaml create namespace traefik
+```
+
 # 2. Configure SSL
 ```
 kubectl --kubeconfig=kubeconfig.yaml apply -k ssl
 ```
 
 ## Deploy Traefik v2
-
-- Create namespace
-```
-kubectl --kubeconfig=kubeconfig.yaml create namespace traefik
-```
 
 - Add repo Helm Traefik
 ```
